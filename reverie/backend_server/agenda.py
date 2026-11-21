@@ -543,6 +543,15 @@ def unpin(scratch, ev):
     return False
 
 
+def _label(ev):
+  """Schedule text for a pinned event: the title, plus the place unless the
+  title already names it ("party at Hobbs Cafe at Hobbs Cafe")."""
+  title, place = ev["title"].strip(), (ev.get("place") or "").strip()
+  if not place or place.lower() in title.lower():
+    return title
+  return f"{title} at {place}"
+
+
 def overlay(scratch, now=None):
   """Pin today's 'going' events into f_daily_schedule (once per edit; the
   'pinned' flag is cleared by add/modify/cancel and by reset_overlay after the
@@ -562,7 +571,7 @@ def overlay(scratch, now=None):
     sched = getattr(scratch, "f_daily_schedule", None) or []
     if not sched:
       continue
-    label = ev["title"] + (f" at {ev['place']}" if ev.get("place") else "")
+    label = _label(ev)
     minutes = max(5, ev["end"] - start)
     total = sum(d for _, d in sched)
     a = max(0, min(start, total - 5))            # the same clamps as pin_commitment

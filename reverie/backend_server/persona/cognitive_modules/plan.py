@@ -576,13 +576,10 @@ def generate_task_decomp(persona, task, duration):
     print(f"[task_decomp] capping duration {duration}min → {capped_duration}min for: {task[:60]}")
   result = run_gpt_prompt_task_decomp(persona, task, capped_duration)[0]
   # Scale the decomposed subtask durations back up proportionally so total = original duration
+  # (rounding each piece up to 5 min and dumping the overshoot on the last one
+  # gave it -50 min: 24 x 5-min pieces of a 180-min block scale to 24 x 10)
   if result and capped_duration < duration:
-    scale = duration / capped_duration
-    result = [[t, max(5, round(d * scale / 5) * 5)] for t, d in result]
-    # Adjust last item to make total match exactly
-    total = sum(d for _, d in result)
-    if total != duration and result:
-      result[-1][1] += duration - total
+    result = fit_schedule_to_span(result, duration)
   return result
 
 

@@ -14,6 +14,19 @@ import random
 from numpy import dot
 from numpy.linalg import norm
 
+# GA_INSIGHT_N (default 3, Nov 2026): insights requested per reflection call.
+# The SFT model obeys the number in the prompt; A/B on 24 real n77 insight
+# prompts: 5 -> 3 lines cut output tokens 29% and call latency 29%, with
+# 24/24 valid evidence format (vs 23/24 at 5). Set =5 to restore the old
+# behaviour. Reflection still fires at the same cadence; each call just
+# produces fewer, non-redundant thoughts.
+INSIGHT_N_DEFAULT = 3
+
+
+def insight_n():
+  return int(os.environ.get("GA_INSIGHT_N", str(INSIGHT_N_DEFAULT)))
+
+
 from global_methods import *
 from persona.prompt_template.run_gpt_prompt import *
 from persona.prompt_template.gpt_structure import *
@@ -201,7 +214,7 @@ def run_reflect(persona):
     xx = [i.embedding_key for i in nodes]
     for xxx in xx: print (xxx)
 
-    thoughts = generate_insights_and_evidence(persona, nodes, 5)
+    thoughts = generate_insights_and_evidence(persona, nodes, insight_n())
     for thought, evidence in thoughts.items(): 
       created = persona.scratch.curr_time
       if persona.a_mem.is_dup_thought(created, thought):

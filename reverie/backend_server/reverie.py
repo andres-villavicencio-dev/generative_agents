@@ -30,6 +30,15 @@ import traceback
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+
+def _server_sleep():
+  """Seconds the step loop rests each cycle. GA_SERVER_SLEEP defaults to 0:
+  a headless batch run is throttled by the LLM queue, so extra pacing just
+  idles the GPU (0.1s x 17280 steps = 28.8 min dead time, measured on n77).
+  Set 0.1 for the interactive/frontend mode."""
+  return float(os.environ.get("GA_SERVER_SLEEP", "0"))
+
+
 # FIX (vector 1 — parallel cognition): the step loop ran all 15 personas'
 # perceive→retrieve→plan serially, and each persona's cognition is
 # independent except for conversations (which mutate BOTH personas' scratch).
@@ -228,8 +237,11 @@ class ReverieServer:
 
     # REVERIE SETTINGS PARAMETERS:
     # <server_sleep> denotes the amount of time that our while loop rests each
-    # cycle; this is to not kill our machine.
-    self.server_sleep = 0.1
+    # cycle. Nov 2026: a headless batch run is already throttled by the LLM
+    # queue, so pacing it further just idles the GPU (0.1s x 17280 steps =
+    # 28.8 min of pure dead time per run, measured on n77). Default 0; set
+    # GA_SERVER_SLEEP=0.1 for the interactive/frontend mode.
+    self.server_sleep = _server_sleep()
 
     # SIGNALING THE FRONTEND SERVER: 
     # curr_sim_code.json contains the current simulation code, and

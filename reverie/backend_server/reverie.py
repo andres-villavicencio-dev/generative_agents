@@ -31,6 +31,9 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 
+WAIT_POLL_S = 0.01   # poll interval while the driver's environment file is not ready
+
+
 def _server_sleep():
   """Seconds the step loop rests each cycle. GA_SERVER_SLEEP defaults to 0:
   a headless batch run is throttled by the LLM queue, so extra pacing just
@@ -1913,10 +1916,17 @@ class ReverieServer:
       # new environment file that matches our step count. That's when we run 
       # the content of this for loop. Otherwise, we just wait. 
       curr_env_file = f"{sim_folder}/environment/{self.step}.json"
+      # Positions must come from THIS step's file. The flag used to stay True
+      # from the previous step, so a read that failed (the driver had created
+      # the file but not finished writing it) silently re-ran the step on the
+      # previous positions. With GA_SERVER_SLEEP=0 the backend won that race
+      # constantly: n78 had 1,536 one-step jumps (n77: 0) and agents standing
+      # at a sink got no water, because relief was checked on a stale tile.
+      env_retrieved = False
       if check_if_file_exists(curr_env_file):
         # If we have an environment file, it means we have a new perception
         # input to our personas. So we first retrieve it.
-        try: 
+        try:
           # Try and save block for robustness of the while loop.
           with open(curr_env_file) as json_file:
             new_env = json.load(json_file)
@@ -2278,8 +2288,10 @@ class ReverieServer:
           except Exception as e:
             pass  # Economy is optional, never crash sim
 
-      # Sleep so we don't burn our machines. 
-      time.sleep(self.server_sleep)
+      # Sleep so we don't burn our machines. While waiting for the driver's
+      # file, poll gently even when GA_SERVER_SLEEP=0 (a zero sleep spun a
+      # core at 100% and competed with the chat threads for the GIL).
+      time.sleep(self.server_sleep if env_retrieved else max(self.server_sleep, WAIT_POLL_S))
 
 
   def open_server(self): 

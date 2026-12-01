@@ -308,8 +308,11 @@ def process_environment(request):
   sim_code = data["sim_code"]
   environment = data["environment"]
 
-  with open(f"storage/{sim_code}/environment/{step}.json", "w") as outfile:
+  # Atomic: the backend reads the file as soon as it exists (see headless_driver).
+  path = f"storage/{sim_code}/environment/{step}.json"
+  with open(path + ".tmp", "w") as outfile:
     outfile.write(json.dumps(environment, indent=2))
+  os.replace(path + ".tmp", path)
 
   return HttpResponse("received")
 

@@ -17,7 +17,7 @@ def test_server_sleep_honours_env(monkeypatch):
 def test_step_loop_uses_the_flag():
   src = open(reverie.__file__).read()
   assert "self.server_sleep = _server_sleep()" in src
-  assert "time.sleep(self.server_sleep)" in src
+  assert "time.sleep(self.server_sleep if env_retrieved else max(self.server_sleep, WAIT_POLL_S))" in src
 
 
 def test_insight_n_defaults_to_three(monkeypatch):

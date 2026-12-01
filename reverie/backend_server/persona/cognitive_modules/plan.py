@@ -1606,6 +1606,30 @@ def _free_choice(persona, maze=None):
   return out
 
 
+def most_urgent_need(needs, critical, order):
+  """Of the needs in <order> below <critical>, the one that reaches zero
+  first at its awake decay rate (ties: earlier in <order>), or None.
+
+  The old rule took the first critical need in a fixed order (bladder,
+  hygiene, hunger, energy, hydration), so thirst only got a turn when nothing
+  else was low: in n78, 34 of 58 dehydration collapses happened while another
+  need held the slot (often hygiene, whose zero is only 'shunned')."""
+  try:
+    from needs_env import DECAY_V2
+  except Exception:
+    DECAY_V2 = {}
+  best = None
+  for i, need in enumerate(order):
+    val = needs.get(need, 100)
+    if val >= critical:
+      continue
+    rate = DECAY_V2.get(need) or 1e-9
+    key = (max(0.0, val) / rate, i)
+    if best is None or key < best[0]:
+      best = (key, need)
+  return best[1] if best else None
+
+
 def _determine_action(persona, maze):
   """
   Creates the next action sequence for the persona.
@@ -1722,14 +1746,13 @@ def _determine_action(persona, maze):
       "energy": "resting at home",
       "hydration": "getting a drink of water",
     }
-    for need, goal in urgent_map.items():
-      val = persona.scratch.needs.get(need, 100)
-      if val < critical:
-        # Don't stack duplicates of the same urgent goal
-        if goal not in persona.scratch.resource_goals:
-          persona.scratch.resource_goals.insert(0, goal)
-          print(f"[UrgentNeed] {persona.name} critical {need} ({val:.0f}) -> '{goal}'")
-        break  # one urgent need at a time — highest urgency order above
+    need = most_urgent_need(persona.scratch.needs, critical, list(urgent_map))
+    if need:
+      goal, val = urgent_map[need], persona.scratch.needs.get(need, 100)
+      # Don't stack duplicates of the same urgent goal
+      if goal not in persona.scratch.resource_goals:
+        persona.scratch.resource_goals.insert(0, goal)
+        print(f"[UrgentNeed] {persona.name} critical {need} ({val:.0f}) -> '{goal}'")
 
   # JOBS (GA_JOBS): an employee works their shift. Hiring used to change
   # nothing about behaviour — `scratch.job` was never read by any planner.

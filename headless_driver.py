@@ -46,8 +46,12 @@ def write_environment(sim_code, step, personas):
     }
     path = os.path.join(STORAGE, sim_code, "environment", f"{step}.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
+    # Atomic: the backend starts reading as soon as the file exists, so it
+    # must never see a half-written one (write a temp file, then rename).
+    tmp = f"{path}.tmp"
+    with open(tmp, "w") as f:
         json.dump(env, f, indent=2)
+    os.replace(tmp, path)
 
 
 def get_persona_names(sim_code):

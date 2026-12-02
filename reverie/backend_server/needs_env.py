@@ -203,6 +203,15 @@ def _give(persona, need, amount, now, out):
 LOCATION_BOUND = ("wash", "toilet", "rest", "engage", "drink")
 
 
+_HOT_DRINK = re.compile(r"\b(drink(s|ing)?|sip(s|ping)?|finish(es|ing)?|enjoy(s|ing)?|hav(e|ing)|pour(s|ing)?|"
+                        r"brew(s|ing)?|mak(e|es|ing)|grab(s|bing)?|get(s|ting)?)\b[^.;()]{0,40}?"
+                        r"\b(coffee|tea|latte|espresso|cappuccino|cocoa|hot chocolate)\b", re.I)
+
+
+# Making coffee for others is work, not a drink (the barista's beans land in their own ledger).
+_SERVING = re.compile(r"\b(serv(e|es|ing)|for (the )?(customers?|guests?|patrons?|clients?|everyone|others))\b", re.I)
+
+
 def _water_here(arena, obj):
     return any(w in obj for w in WATER_OBJECTS) or any(a in arena for a in WATER_ARENAS)
 
@@ -296,6 +305,13 @@ def apply_relief(persona, maze, desc, now):
     intent, src = get_intent(persona, desc, address)
     sector, arena, obj = _tile(maze, persona)
     out = {}
+    if intent != "drink" and not _SERVING.search(desc) and (any(i in DRINK_ITEMS for i in ledger)
+                              or (_HOT_DRINK.search(desc.split(" @ ")[0]) and _water_here(arena, obj))):
+        # Coffee/tea drunk inside another activity ("have breakfast (finishing his coffee)"): n81 had 379
+        # coffee/tea actions and only the 61 classified as "drink" hydrated, even with the beans used.
+        _give(persona, "hydration", None, now, out)
+        if "coffee_beans" in ledger:
+            s.needs["stimulation"] = min(100, s.needs.get("stimulation", 0) + 10)
     if "meal" in ledger and intent != "eat":
         # A dish was really eaten (reverie matched the action as eating) even though the intent
         # classifier read it as something else ("dinner with friends" -> socialize): food is food.
@@ -305,6 +321,8 @@ def apply_relief(persona, maze, desc, now):
         if any(i in FOOD_ITEMS for i in ledger):
             _give(persona, "hunger", None, now, out)
             s.needs["hydration"] = min(100, s.needs.get("hydration", 0) + 10)
+    elif intent == "drink" and _SERVING.search(desc):
+        pass                                   # serving drinks to others is work
     elif intent == "drink":
         if any(i in DRINK_ITEMS for i in ledger):
             _give(persona, "hydration", None, now, out)

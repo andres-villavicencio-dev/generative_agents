@@ -41,7 +41,7 @@ INTENT_SLUGS = [o.split(":")[0] for o in INTENT_OPTIONS]
 INTENT_CRITERIA = {o.split(": ", 1)[0]: o.split(": ", 1)[1] for o in INTENT_OPTIONS}   # slug -> description (trainer/server format)
 
 # --- outcome tables -------------------------------------------------------------------------------
-FOOD_ITEMS = {"eggs", "bread", "sandwiches", "pastries"}
+FOOD_ITEMS = {"eggs", "bread", "sandwiches", "pastries", "meal"}   # meal = a dish an agent cooked (artifact)
 DRINK_ITEMS = {"milk", "coffee_beans", "beer", "wine", "juice", "water"}
 # Tap water: a fixture that has a tap (home kitchen/bathroom, venue counters) ...
 WATER_OBJECTS = ("sink", "water", "fountain", "tap", "cooking area", "kitchen counter", "refrigerator",
@@ -296,6 +296,11 @@ def apply_relief(persona, maze, desc, now):
     intent, src = get_intent(persona, desc, address)
     sector, arena, obj = _tile(maze, persona)
     out = {}
+    if "meal" in ledger and intent != "eat":
+        # A dish was really eaten (reverie matched the action as eating) even though the intent
+        # classifier read it as something else ("dinner with friends" -> socialize): food is food.
+        _give(persona, "hunger", None, now, out)
+        s.needs["hydration"] = min(100, s.needs.get("hydration", 0) + 10)
     if intent == "eat":
         if any(i in FOOD_ITEMS for i in ledger):
             _give(persona, "hunger", None, now, out)

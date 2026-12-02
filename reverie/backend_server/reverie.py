@@ -616,6 +616,15 @@ class ReverieServer:
       print(f"[VilleOS] Warning: PC session failed: {e}")
       return None
 
+  def _artifact_on_arrival(self, persona, act_description):
+    """Eat/read/use an artifact once the agent is THERE (it used to fire when the action
+    began, i.e. a dish at home was eaten by someone still at work). Runs before
+    consumption so an eaten dish replaces the fridge meal and reaches apply_relief."""
+    try:
+      self.process_artifact_interaction(persona, act_description)
+    except Exception as e:
+      print(f"[Reverie] Warning: artifact processing failed: {e}")
+
   def process_artifact_interaction(self, persona, act_description):
     """Check if an action involves interacting with an artifact."""
     matching_types = self.artifact_manager.match_interaction(act_description)
@@ -627,44 +636,48 @@ class ReverieServer:
     if not location:
       return
 
-    artifacts = self.artifact_manager.get_artifacts_at_location(location)
-    if not artifacts:
-      # Try parent address (without game object)
-      parts = location.split(":")
-      for i in range(len(parts) - 1, 0, -1):
-        parent = ":".join(parts[:i])
-        artifacts = self.artifact_manager.get_artifacts_at_location(parent)
-        if artifacts:
-          break
+    is_meal = matching_types == ["meal"]
+    if is_meal:
+      # One dish per meal: the 5-minute sub-tasks of "have lunch" are new descriptions and
+      # would each eat another dish. Shares the fridge/counter meal cooldown.
+      _last = getattr(persona.scratch, "last_meal_consumed", None)
+      if (_last is not None and self.curr_time is not None
+          and (self.curr_time - _last).total_seconds() < MEAL_COOLDOWN_MIN * 60):
+        return
+      # The cafe sells its food at the counter (consume_resources_for_action); a dish
+      # the staff cooked there is not a free meal for customers.
+      if "hobbs cafe" in location.lower():
+        return
 
+    # Nearest matching artifact: same object, then same room, then same building
+    artifacts = self.artifact_manager.find_nearby(location, matching_types)
     if not artifacts:
       return
-
-    # Find the best matching artifact
-    target = None
-    for art in artifacts:
-      if art["type"] in matching_types:
-        target = art
-        break
-
-    if not target:
-      return
+    target = artifacts[0]
 
     # Handle consumable artifacts (meals)
     if target.get("is_consumable"):
-      self.artifact_manager.consume_artifact(target["id"], persona.name)
+      if not self.artifact_manager.consume_artifact(target["id"], persona.name):
+        return
       # Remove from maze tile
       event_tuple = self.artifact_manager.get_artifact_event_tuple(target["id"])
       if event_tuple and target["location"] in self.maze.address_tiles:
         tile = list(self.maze.address_tiles[target["location"]])[0]
         tx, ty = tile
         self.maze.tiles[ty][tx]["events"].discard(event_tuple)
+      if is_meal:
+        # The meal is this action's food: no fridge/counter meal on top (same cooldown),
+        # and the needs engine counts it like bought food (traced in needs_relief).
+        persona.scratch.last_meal_consumed = self.curr_time
+        needs_env.note_consumed(persona, "meal")
 
-    # Apply need effects
+    # Apply need effects (under the needs engine, hunger comes from the ledger above)
     type_info = ARTIFACT_TYPES.get(target["type"], {})
     need_effects = type_info.get("need_effect", {})
     if hasattr(persona.scratch, "needs"):
       for need, boost in need_effects.items():
+        if is_meal and needs_env.ENABLED and need == "hunger":
+          continue
         if need in persona.scratch.needs:
           persona.scratch.needs[need] = min(100, persona.scratch.needs[need] + boost)
 
@@ -2080,6 +2093,7 @@ class ReverieServer:
                 persona.scratch._pending_act = None          # the plan changed first
               elif persona_name not in _frozen_now and self._arrived(persona):
                 persona.scratch._pending_act = None
+                self._artifact_on_arrival(persona, _pend)
                 try:
                   self.consume_resources_for_action(persona, _pend)
                   self._process_shopping(persona, _pend)
@@ -2100,6 +2114,7 @@ class ReverieServer:
               # then the action is pending (see the arrival check below).
               if self._arrived(persona):
                 persona.scratch._pending_act = None
+                self._artifact_on_arrival(persona, curr_act_description)
                 try:
                   self.consume_resources_for_action(persona, curr_act_description)
                 except Exception as e:
@@ -2116,7 +2131,6 @@ class ReverieServer:
               # Artifact creation and interaction (Phase 6)
               try:
                 self.try_create_artifact(persona, curr_act_description)
-                self.process_artifact_interaction(persona, curr_act_description)
               except Exception as e:
                 print(f"[Reverie] Warning: artifact processing failed: {e}")
               # Computer lookup: seated at a PC and searching/checking -> a true digest of town information

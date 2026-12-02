@@ -67,10 +67,27 @@ INTERACTION_KEYWORDS = {
     "viewing":      ["painting"],
     "looking at":   ["painting"],
     "admiring":     ["painting"],
-    "eating":       ["meal"],
     "listening to": ["song"],
     "using":        ["invention"],
 }
+
+# Eating a dish. The literal "eating" caught only 378 of 1,556 eat actions in n78 ("eat breakfast",
+# "have lunch", "grab a snack" never matched). Cooking or serving a meal is not eating it, unless an
+# explicit eat verb is also there ("cook and eat dinner").
+_EAT_EXPLICIT = re.compile(r"\b(eat(s|ing)?|ate|dine|dining|devour\w*|grab(bing)? a bite|"
+                           r"(have|has|having|had|enjoy(s|ing)?|grab(s|bing)?)\s+(a |an |some |his |her |their |my )?"
+                           r"(\w+\s+)?(breakfast|brunch|lunch|dinner|supper|meal|snack|dish))\b", re.I)
+_EAT_MEALWORD = re.compile(r"\b(breakfast|brunch|lunch|dinner|supper|meal|snack)\b", re.I)
+_NOT_EATING = re.compile(r"\b(cook\w*|prep\w*|mak(e|es|ing)|bak\w*|serv\w*|plan\w*|shop\w*|buy\w*|"
+                         r"clean\w*|wash\w*|set(ting)? (up|the table)|deliver\w*|order\w*|recipe\w*)\b", re.I)
+
+
+def is_eating(act_description):
+    """True when the action is the agent eating (not cooking, serving or shopping for food)."""
+    d = (act_description or "").split(" @ ")[0]
+    if _EAT_EXPLICIT.search(d):
+        return True
+    return bool(_EAT_MEALWORD.search(d)) and not _NOT_EATING.search(d)
 
 
 class ArtifactManager:
@@ -205,4 +222,20 @@ class ArtifactManager:
         for keyword, artifact_types in INTERACTION_KEYWORDS.items():
             if keyword in desc_lower:
                 return artifact_types
+        if is_eating(act_description):
+            return ["meal"]
         return None
+
+    def find_nearby(self, address, types):
+        """Unconsumed artifacts of `types` nearest to `address`: same object first, then the same
+        room, then the same building. A dish left on the cooking area is found by someone eating
+        at the kitchen table (exact-address lookup never matched it)."""
+        parts = [p for p in (address or "").split(":")]
+        for depth in range(len(parts), 1, -1):
+            prefix = ":".join(parts[:depth])
+            hits = [a for a in self.artifacts.values()
+                    if a.get("type") in types and not a.get("consumed_by")
+                    and (a.get("location") == prefix or (a.get("location") or "").startswith(prefix + ":"))]
+            if hits:
+                return hits
+        return []

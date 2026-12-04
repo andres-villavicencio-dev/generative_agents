@@ -25,6 +25,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LLAMA = os.environ.get("GA_LLAMA_URL", "http://127.0.0.1:11437")
 OLLAMA = os.environ.get("GA_OLLAMA_URL", "http://127.0.0.1:11436")
+# Heavy lane (Dec 2026): requests whose `model` equals HEAVY_MODEL go to a
+# second llama-server (e.g. Qwen4-35B-A3B) instead of the fast 2B runner.
+# Empty GA_HEAVY_URL keeps every request on the fast lane (rollback = unset it).
+HEAVY = os.environ.get("GA_HEAVY_URL", "")
+HEAVY_MODEL = os.environ.get("GA_HEAVY_MODEL", "qwen4-35b-a3b")
 
 
 def _post(url, body, timeout=300):
@@ -42,9 +47,13 @@ def _proxy(url, raw, timeout=300):
         return r.read(), r.status
 
 
-def translate_request(req):
-    """ollama /api/chat body -> llama.cpp /v1/chat/completions body."""
+def translate_request(req, heavy=False):
+    """ollama /api/chat body -> llama.cpp /v1/chat/completions body.
+
+    heavy=True applies Qwen4's recommended sampling (non-thinking mode:
+    top_p 0.8, presence_penalty 1.5; thinking mode: top_p 0.95)."""
     opts = req.get("options") or {}
+    think = bool(req.get("think", False))
     messages = []
     if req.get("system"):
         messages.append({"role": "system", "content": req["system"]})
@@ -58,12 +67,13 @@ def translate_request(req):
         # temperature 0.7, top_k 20, top_p 0.95, no min_p floor.
         "temperature": opts.get("temperature", 0.7),
         "top_k": 20,
-        "top_p": 0.95,
+        "top_p": (0.95 if think else 0.8) if heavy else 0.95,
         "min_p": 0.0,
+        "presence_penalty": 1.5 if (heavy and not think) else 0.0,
         "max_tokens": int(opts.get("num_predict", 512)),
         # think=false must suppress the template's <think> block; llama.cpp's
         # jinja template reads enable_thinking (verified present in the GGUF).
-        "chat_template_kwargs": {"enable_thinking": bool(req.get("think", False))},
+        "chat_template_kwargs": {"enable_thinking": think},
     }
     return body
 
@@ -138,6 +148,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({"error": "invalid JSON body"}, 400)
         if self.path.startswith("/api/chat"):
             try:
+                if HEAVY and req.get("model") == HEAVY_MODEL:
+                    oai = _post(HEAVY + "/v1/chat/completions",
+                                translate_request(req, heavy=True))
+                    return self._send(translate_response(req, oai))
                 oai = _post(LLAMA + "/v1/chat/completions", translate_request(req))
                 return self._send(translate_response(req, oai))
             except urllib.error.HTTPError as e:
@@ -159,16 +173,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global LLAMA, OLLAMA
+    global LLAMA, OLLAMA, HEAVY
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int,
                     default=int(os.environ.get("GA_SHIM_PORT", "11438")))
     ap.add_argument("--llama", default=LLAMA)
     ap.add_argument("--ollama", default=OLLAMA)
+    ap.add_argument("--heavy", default=HEAVY)
     a = ap.parse_args()
-    LLAMA, OLLAMA = a.llama, a.ollama
+    LLAMA, OLLAMA, HEAVY = a.llama, a.ollama, a.heavy
     server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"[ga-shim] :{a.port} -> llama {LLAMA} | ollama {OLLAMA}", flush=True)
+    print(f"[ga-shim] :{a.port} -> llama {LLAMA} | ollama {OLLAMA}"
+          + (f" | heavy {HEAVY} ({HEAVY_MODEL})" if HEAVY else ""), flush=True)
     server.serve_forever()
 
 

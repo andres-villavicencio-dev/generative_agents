@@ -65,6 +65,12 @@ _NUM_CTX_BY_MODEL = {
     # persona prompts need ctx headroom; the conv-hybrid arch (30 gated
     # short-conv + 10 GQA layers) carries a tiny KV, so 16384 is cheap.
     "hf.co/LiquidAI/LFM2.5-24B-A2B-GGUF:Q4_K_M": 16384,
+    # Heavy lane (Dec 2026): Qwen4-35B-A3B served by a second llama-server via
+    # Hybrid-attention KV is tiny; the engram lookup cost per token
+    # is what bounds it, so a wider ctx is nearly free on this model.
+    # 8192 = the heavy lane's single slot size (ga-llama-qwen4.service); the
+    # longest planning-family prompt seen in n81 was 6,655 tokens (commitments).
+    "qwen4-35b-a3b": 8192,
     # default 8192 keeps KV VRAM in check on the 8GB card
 }
 

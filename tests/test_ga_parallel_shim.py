@@ -48,3 +48,44 @@ def test_translate_response_stop_reason():
          "timings": {}})
     assert out["done_reason"] == "stop"
     assert out["eval_count"] == 0
+
+
+def test_translate_request_fast_lane_sampling_unchanged():
+    out = shim.translate_request({"messages": [], "think": False,
+                                  "options": {"num_predict": 64}})
+    assert out["top_p"] == 0.95 and out["presence_penalty"] == 0.0
+
+
+def test_translate_request_heavy_uses_qwen4_sampling():
+    out = shim.translate_request({"messages": [], "think": False,
+                                  "options": {"num_predict": 64}}, heavy=True)
+    assert out["top_p"] == 0.8 and out["presence_penalty"] == 1.5
+    out = shim.translate_request({"messages": [], "think": True,
+                                  "options": {"num_predict": 64}}, heavy=True)
+    assert out["top_p"] == 0.95 and out["presence_penalty"] == 0.0
+
+
+def test_chat_routes_by_model(monkeypatch):
+    calls = []
+    def fake_post(url, body, timeout=300):
+        calls.append(url)
+        return {"choices": [{"finish_reason": "stop",
+                             "message": {"content": "ok"}}], "timings": {}}
+    monkeypatch.setattr(shim, "_post", fake_post)
+    monkeypatch.setattr(shim, "HEAVY", "http://127.0.0.1:11439")
+    monkeypatch.setattr(shim, "LLAMA", "http://127.0.0.1:11437")
+    h = shim.Handler.__new__(shim.Handler)
+    h.path, h.request_version = "/api/chat", "HTTP/1.1"
+    h._read = lambda: json.dumps({"model": shim.HEAVY_MODEL, "messages": []})
+    h._send = lambda body, code=200: body
+    h.do_POST()
+    h._read = lambda: json.dumps({"model": "qwen2b-ga-chat-v2-q4km:latest",
+                                  "messages": []})
+    h.do_POST()
+    assert calls == ["http://127.0.0.1:11439/v1/chat/completions",
+                     "http://127.0.0.1:11437/v1/chat/completions"]
+    # Heavy lane unset -> everything stays on the fast lane (rollback path).
+    monkeypatch.setattr(shim, "HEAVY", "")
+    h._read = lambda: json.dumps({"model": shim.HEAVY_MODEL, "messages": []})
+    h.do_POST()
+    assert calls[2].startswith("http://127.0.0.1:11437/")

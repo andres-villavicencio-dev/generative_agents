@@ -1090,7 +1090,7 @@ def run_gpt_prompt_task_decomp(persona,
     output = safe_generate_response(prompt, gpt_param, 5, get_fail_safe(),
                                      __func_validate, __func_clean_up,
                                      free_form=True,
-                                     model_hint="planning")
+                                     model_hint="decomp")
     if _dc_on:
       try:
         _dcache.add(persona, task, duration, output)
@@ -2089,7 +2089,7 @@ def run_gpt_prompt_new_decomp_schedule(persona,
   fail_safe = get_fail_safe(main_act_dur, truncated_act_dur)
   output = safe_generate_response(prompt, gpt_param, 5, fail_safe,
                                    __func_validate, __func_clean_up,
-                                   free_form=True)
+                                   free_form=True, model_hint="decision")
 
   if debug or verbose:
     print_run_prompts(prompt_template, persona, gpt_param,
@@ -4392,7 +4392,7 @@ def run_gpt_prompt_commitments(persona, transcript, test_input=None, verbose=Fal
                "frequency_penalty": 0, "presence_penalty": 0, "stop": None}
   output = safe_generate_response(prompt, gpt_param, 3, [],
                                   __func_validate, __func_clean_up,
-                                  model_hint="planning")
+                                  model_hint="commitments")
   return output
 
 
@@ -4531,7 +4531,7 @@ def run_gpt_prompt_choose_activity(persona, sched_item, sched_next, pulls):
           forced, gpt_param, 2, None,
           lambda r, prompt="": _parse(r) is not None,
           lambda r, prompt="": _parse(r),
-          free_form=True, cache=False)
+          free_form=True, cache=False, model_hint="decision")
         if isinstance(o2, dict) and o2.get("choice") == "own":
           o2["why"] = f"laya: own (p_dev {lc['p_dev']:.2f}) — {o2.get('why', '')}"
           return o2
@@ -4543,5 +4543,5 @@ def run_gpt_prompt_choose_activity(persona, sched_item, sched_next, pulls):
     prompt, gpt_param, 2, None,
     lambda r, prompt="": _parse(r) is not None,
     lambda r, prompt="": _parse(r),
-    free_form=True, cache=False)
+    free_form=True, cache=False, model_hint="decision")
   return out if isinstance(out, dict) else None

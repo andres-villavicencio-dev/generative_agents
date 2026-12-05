@@ -9,8 +9,12 @@ import json, os, random, re, threading
 
 _LOCK = threading.Lock()
 _CACHE = None
-_PATH = os.environ.get("GA_DECOMP_CACHE_FILE") or os.path.join(
-    os.path.dirname(__file__), "../../../../ga_traces/decomp_cache.json")
+# Per sim: a sim with its own trace dir gets its own cache. The shared ga_traces/ file mixed models
+# across runs (n82's Qwen4 decompositions were served 2B-era entries and wrote its own into the file
+# later 2B runs read). The shared file is only the fallback for runs with no trace dir.
+_PATH = (os.environ.get("GA_DECOMP_CACHE_FILE")
+         or (os.path.join(os.environ["GA_TRACE_DIR"], "decomp_cache.json") if os.environ.get("GA_TRACE_DIR") else None)
+         or os.path.join(os.path.dirname(__file__), "../../../../ga_traces/decomp_cache.json"))
 MAX_PER_KEY = 8
 _PRON = {"m": re.compile(r"\b(he|his|him|himself)\b", re.I), "f": re.compile(r"\b(she|her|hers|herself)\b", re.I)}
 

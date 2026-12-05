@@ -55,6 +55,14 @@ OLLAMA_CHAT_MODEL = os.environ.get("GA_CHAT_MODEL", "qwen3.5:2b")
 # ---------------------------------------------------------------------------
 OLLAMA_MODEL_ROUTES = {
     "planning": os.environ.get("GA_PLANNING_MODEL", OLLAMA_CHAT_MODEL),
+    # Decision lane (Dec 2026): the moments an agent chooses (follow the plan or not at a block
+    # boundary, re-plan after a chat). Follows the planning model unless set, so a strong planner
+    # spends its time here instead of on bulk work (n82: Qwen4 was saturated, 60% of it on task
+    # decomposition, while every choice stayed on the 2B).
+    "decision": os.environ.get("GA_DECISION_MODEL") or os.environ.get("GA_PLANNING_MODEL", OLLAMA_CHAT_MODEL),
+    # Bulk, format-strict planning work stays on the fast lane unless overridden.
+    "decomp":      os.environ.get("GA_DECOMP_MODEL", OLLAMA_CHAT_MODEL),
+    "commitments": os.environ.get("GA_COMMITMENT_MODEL", OLLAMA_CHAT_MODEL),
     "artifact": os.environ.get("GA_ARTIFACT_MODEL", OLLAMA_CHAT_MODEL),
     "convo":    os.environ.get("GA_CONVO_MODEL",    OLLAMA_CHAT_MODEL),
     "insight":  os.environ.get("GA_INSIGHT_MODEL",  OLLAMA_CHAT_MODEL),
@@ -136,6 +144,9 @@ def _persona_think(lane_think):
 _LANE_THINK_ENV = {
     None:      "GA_FAST_THINK",
     "planning": "GA_PLANNING_THINK",
+    "decision": "GA_DECISION_THINK",
+    "decomp":   "GA_FAST_THINK",
+    "commitments": "GA_FAST_THINK",
     "artifact": "GA_ARTIFACT_THINK",
     "convo":    "GA_CONVO_THINK",
     "insight":  "GA_INSIGHT_THINK",

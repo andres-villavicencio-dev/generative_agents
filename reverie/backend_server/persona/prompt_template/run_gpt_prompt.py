@@ -296,6 +296,8 @@ _SCHED_RANGE_RE = re.compile(
     r'(\d{1,2}):(\d{2})\s*([ap]\.?m\.?)?\s*(?:--|—|–|-|:)?\s*(.*)$', re.I)
 _SCHED_CONT_RE = re.compile(
     r'^(\d{1,2}):(\d{2})\s*([ap]\.?m\.?)?\s*(?:--|—|–)\s*(.+)$', re.I)
+_SCHED_DUR_RE = re.compile(
+    r'\s*\(\s*duration(?: in minutes)?\s*:\s*(\d+)\s*(?:,\s*minutes left\s*:\s*(\d+))?\s*\)', re.I)
 _SCHED_WINDOW_RE = re.compile(
     r'schedule from (\d{1,2}):(\d{2})\s*(?:[AP]M)? to (\d{1,2}):(\d{2})\s*(?:[AP]M)?')
 
@@ -348,18 +350,31 @@ def parse_revised_schedule(prompt, response):
         dangling = _sched_min(d.group(1), d.group(2))
   cut = dangling if dangling is not None else (entries[-1][1] if entries else w0)
   first = True
+  # Qwen4 (n82 replay) follows the generic free-form system prompt's
+  # "task (duration in minutes: X, minutes left: Y)" shape: the suffix leaked
+  # into activity names, and a restated schedule with NO clock times parsed to
+  # nothing, so the chat line was stretched over the whole window (115/168 min).
+  # Lines without times are placed by their "minutes left" (end = w1 - left).
   for line in _sched_lines(response):
     m = _SCHED_RANGE_RE.match(line)
+    c = None if m else _SCHED_CONT_RE.match(line)
     if m and m.group(7).strip():
       a = _sched_min(m.group(1), m.group(2), m.group(3))
       b = _sched_min(m.group(4), m.group(5), m.group(6) or m.group(3))
-      if a >= cut:
-        entries.append((a, b, m.group(7).strip()))
-    elif first and dangling is not None:
-      c = _SCHED_CONT_RE.match(line)
-      if c:
-        entries.append((dangling, _sched_min(c.group(1), c.group(2), c.group(3)),
-                        c.group(4).strip()))
+      act = _SCHED_DUR_RE.sub('', m.group(7)).strip()
+      if a >= cut and act:
+        entries.append((a, b, act))
+    elif c and first and dangling is not None:
+      entries.append((dangling, _sched_min(c.group(1), c.group(2), c.group(3)),
+                      _SCHED_DUR_RE.sub('', c.group(4)).strip()))
+    elif not m and not c:
+      d = _SCHED_DUR_RE.search(line)
+      if d and d.group(2) is not None:
+        b = w1 - int(d.group(2))
+        a = b - int(d.group(1))
+        act = _SCHED_DUR_RE.sub('', line).strip()
+        if a >= cut and act:
+          entries.append((a, b, act))
     if m or _SCHED_CONT_RE.match(line):
       first = False
   entries.sort(key=lambda e: e[0])

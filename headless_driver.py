@@ -20,7 +20,11 @@ STORAGE = os.path.join(
     "environment/frontend_server/storage"
 )
 MAZE_NAME = "the_ville"
-SLEEP_INTERVAL = 0.5   # seconds between polls
+# 0.5 s here used to add ~0.25 s of dead time to EVERY step (the backend
+# finished, then idled until the next poll) — ~70 min per 17,280-step run.
+# 10 ms matches the backend's WAIT_POLL_S and costs a few % of one core.
+# GA_DRIVER_POLL=0.5 restores the old pacing (A/B baseline).
+SLEEP_INTERVAL = float(os.environ.get("GA_DRIVER_POLL", "0.01"))  # seconds between polls
 MAX_WAIT = 120          # seconds to wait for a movement file before giving up
 
 

@@ -20,7 +20,7 @@ cd reverie/backend_server && python reverie.py
 python simstart.py --fork base_the_ville_isabella_maria_klaus --steps 100 --auto
 ```
 
-**Prerequisites:** Ollama with a chat model and `embeddinggemma` (embeddings). The code default is `qwen3.5:2b` on `http://localhost:11434` (`GA_CHAT_MODEL` / `GA_OLLAMA_URL` override). Live runs currently use a dedicated instance — see "Live Run Operations" below.
+**Prerequisites:** Ollama with `embeddinggemma` (embeddings) and the local Qwen4 lane. **Model decision (user, 9 Dec 2026): the sim runs on the local `qwen4-35b-a3b` for every call family** — through the shim on `http://127.0.0.1:11438` to the llama.cpp lane on `:11439`. Do not switch any call family back to the fine-tuned 2B student or to cloud models. `GA_CHAT_MODEL` / `GA_OLLAMA_URL` may only name that same model and the shim. Live runs use dedicated instances — see "Live Run Operations" below.
 
 ## Live Run Operations (as of Oct 21 2026)
 
@@ -28,7 +28,7 @@ python simstart.py --fork base_the_ville_isabella_maria_klaus --steps 100 --auto
 
 - **Fresh run:** `systemd-run --user --unit <unit> --setenv=... venv/bin/python run_live3d.py <sim> <steps> <fork>` (cold start = day-one planning for all 25 agents, no movement dir until it finishes).
 - **Resume from checkpoint:** `run_live3d_resume.py <old_sim> <new_sim> <start_step> <target_step>` (`run N` is relative). Checkpoints every 360 steps.
-- Live env: `GA_OLLAMA_URL=http://127.0.0.1:11436 GA_CHAT_MODEL=GA_ARTIFACT_MODEL=minimax-m3.1-flash:cloud GA_THINK_MULT=4 GA_MOVE_WORKERS=12 GA_CALL_TRACE=1 GA_JEV_SCORING=1 GA_LAYA_POIGNANCY=1 GA_RIZZO_POIGNANCY=1 GA_RIZZO_REFLEX=1 GA_DRIVES=1 GA_ROUTINES=1 GA_CURRICULUM=1 GA_CURIOSITY=1`.
+- **Superseded 9 Dec 2026 — kept as history only, do not reuse:** every `GA_*_MODEL` is now `qwen4-35b-a3b` (see the model decision above). Old live env: `GA_OLLAMA_URL=http://127.0.0.1:11436 GA_CHAT_MODEL=GA_ARTIFACT_MODEL=minimax-m3.1-flash:cloud GA_THINK_MULT=4 GA_MOVE_WORKERS=12 GA_CALL_TRACE=1 GA_JEV_SCORING=1 GA_LAYA_POIGNANCY=1 GA_RIZZO_POIGNANCY=1 GA_RIZZO_REFLEX=1 GA_DRIVES=1 GA_ROUTINES=1 GA_CURRICULUM=1 GA_CURIOSITY=1`.
 - Backend log `/tmp/<sim>_backend.log` is block-buffered (lags minutes) — judge liveness by the movement frontier or `ga_traces/calls/*.jsonl`, not log size. Progress: `logs/<sim>.log` / `journalctl --user -u <unit>`.
 - **Viewer:** `/simulator_home` is read-only follow mode by default (`?drive=1` = legacy browser-driven mode; never use it while headless_driver runs). It auto-reloads on sim change, checkpoint rollback, or >60 steps of lag, and polls ~3x/s. The ops card's **Activity** line (from `ga_traces/calls`) shows in-step work — a minutes-long step (conversation + re-plan) reads as busy, red only after 3 min without a completed LLM call.
 

@@ -36,8 +36,14 @@ from utils import *
 from tracing import trace_span
 
 # Ollama configuration
-OLLAMA_BASE_URL = os.environ.get("GA_OLLAMA_URL", "http://localhost:11434")
-OLLAMA_CHAT_MODEL = os.environ.get("GA_CHAT_MODEL", "qwen3.5:2b")
+# MODEL DECISION (user, 9 Dec 2026): the sim runs on the local
+# qwen4-35b-a3b (llama.cpp lane, served through the shim on :11438) for EVERY
+# call family. This constant is the fallback behind every GA_*_MODEL route
+# below, so the default IS the decision. Do not add routes back to the
+# fine-tuned 2B student or to cloud models; a GA_*_MODEL override may only
+# name qwen4-35b-a3b.
+OLLAMA_BASE_URL = os.environ.get("GA_OLLAMA_URL", "http://127.0.0.1:11438")
+OLLAMA_CHAT_MODEL = os.environ.get("GA_CHAT_MODEL", "qwen4-35b-a3b")
 
 # ---------------------------------------------------------------------------
 # Multi-model routing: GA's call families have wildly different shapes.

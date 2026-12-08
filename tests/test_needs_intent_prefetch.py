@@ -68,7 +68,8 @@ def test_prefetch_does_not_block_and_the_answer_is_reused(monkeypatch):
     assert time.time() - t < 0.05, "prefetch must return without waiting"
     slug = N.laya_intent(_Persona(), "eating breakfast (oatmeal)", ADDR)
     assert slug == "eat"
-    assert len(calls) == 1, "the waiting caller must reuse the in-flight request"
+    # one request per serial-pass key, (desc, "") and (desc, address); none extra
+    assert len(calls) == 2, "the waiting caller must reuse the in-flight request"
 
 
 def test_a_later_call_sends_no_second_request(monkeypatch):
@@ -78,7 +79,7 @@ def test_a_later_call_sends_no_second_request(monkeypatch):
     assert _wait_cached("eating breakfast (oatmeal)")
     assert N.laya_intent(p, "eating breakfast (oatmeal)", ADDR) == "eat"
     assert N.get_intent(p, "eating breakfast (oatmeal)", ADDR) == ("eat", "laya")
-    assert len(calls) == 1
+    assert len(calls) == 2   # one per key
 
 
 def test_same_action_asked_once(monkeypatch):
@@ -88,7 +89,7 @@ def test_same_action_asked_once(monkeypatch):
         time.sleep(0.01)
     assert _wait_cached("eating breakfast (oatmeal)")
     time.sleep(0.1)
-    assert len(calls) == 1
+    assert len(calls) == 2   # one per key, however often it is prefetched
 
 
 def test_switch_off_asks_when_needed_as_before(monkeypatch):
@@ -112,3 +113,47 @@ def test_failed_prefetch_falls_back_like_a_failed_request(monkeypatch):
     N.prefetch_intent(p, "staring at the wall quietly")
     assert N.laya_intent(p, "staring at the wall quietly", ADDR) is None
     assert N.get_intent(p, "staring at the wall quietly", ADDR) == ("none", "keyword")
+
+
+def test_prefetch_warms_both_keys_the_serial_pass_uses(monkeypatch):
+    """recheck() asks (desc, "") and apply_relief() asks (desc, act_address):
+    after a prefetch both must be answered without a further request."""
+    calls = _install(monkeypatch, delay=0.02)
+    p = _Persona()
+    N.prefetch_intent(p, "eating breakfast (oatmeal)")
+    for _ in range(100):
+        if len(N._intent_cache) == 2:
+            break
+        time.sleep(0.02)
+    n = len(calls)
+    assert n == 2
+    assert N.laya_intent(p, "eating breakfast (oatmeal)", "") == "eat"
+    assert N.laya_intent(p, "eating breakfast (oatmeal)", ADDR) == "eat"
+    assert len(calls) == n, "both serial-pass requests must be served from the prefetch"
+
+
+def test_prefetch_rechecks_runs_the_loop_requests_concurrently(monkeypatch):
+    calls = _install(monkeypatch, delay=0.3)
+    monkeypatch.setattr(N, "INTENT_PREFETCH_WORKERS", 4)
+    monkeypatch.setattr(N, "_intent_pool", None)
+    ps = []
+    for i in range(4):
+        p = _Persona()
+        p.scratch.act_description = f"doing thing {i}"
+        p.scratch.act_start_time = None
+        ps.append(p)
+    t = time.time()
+    N.prefetch_rechecks(ps)
+    for p in ps:
+        assert N.laya_intent(p, p.scratch.act_description, "") == "eat"
+    assert time.time() - t < 0.3 * 4 * 0.6, "four requests must overlap, not queue one by one"
+    assert len(calls) == 4
+
+
+def test_reverie_prefetches_the_bare_action_description():
+    """move() returns "<desc> @ <address>"; no needs request uses that string, so
+    prefetching it would only add load. The call site must pass act_description."""
+    src = open("reverie/backend_server/reverie.py").read()
+    assert "needs_env.prefetch_intent(persona, description)" not in src
+    assert "needs_env.prefetch_intent(persona, persona.scratch.act_description)" in src
+    assert "needs_env.prefetch_rechecks(" in src

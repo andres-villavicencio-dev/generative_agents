@@ -2044,8 +2044,10 @@ class ReverieServer:
             # request apply_relief() would send on the serial pass (which then
             # reuses the answer); needs_env.prefetch_intent does nothing when
             # the feature is off or the answer is already known.
-            if description != prev_act_description:
-              needs_env.prefetch_intent(persona, description)
+            # (Key on the bare act_description: `description` is move()'s
+            # "<desc> @ <address>", which no needs request ever uses.)
+            if persona.scratch.act_description != prev_act_description:
+              needs_env.prefetch_intent(persona, persona.scratch.act_description)
             return (persona_name, persona, prev_act_description,
                     next_tile, pronunciatio, description)
 
@@ -2251,6 +2253,7 @@ class ReverieServer:
             pass
           # Need-zero crises (GA_NEEDS_V2 + GA_NEEDS_CRISIS): poignant bad memory, partial restore, clinic for medical ones
           if needs_env.ENABLED:
+            needs_env.prefetch_rechecks(self.personas.values())
             for _cn, _cp in self.personas.items():
               try:
                 needs_env.recheck(_cp, self.maze, self.curr_time)

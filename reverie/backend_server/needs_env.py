@@ -109,14 +109,16 @@ _intent_cache = {}
 # identical request the moment the new action is known — while the step is still
 # waiting on its slowest agent — and laya_intent() reuses that answer. Same
 # requests, same answers, same model; only the asking happens earlier.
-# GA_NEEDS_INTENT_PREFETCH=1 enables an early ask. Measured (Dec 8 2026, 3,600-step
-# A/B): NOT a win — an agent's act_address changes as it walks, so the early ask
-# re-queried the same action every step (6,626 need requests vs ~1,100; answers
-# slowed from ~0.95 s to ~1.4 s) and daytime steps were 4-21% slower than without
-# it. The main thread stopped waiting (63% -> 7%), but the step waits on its
-# slowest agent anyway, so nothing was gained. Off by default; kept for when the
-# needs model answers in well under a step.
-PREFETCH = os.environ.get("GA_NEEDS_INTENT_PREFETCH", "0") == "1"
+# GA_NEEDS_INTENT_PREFETCH=0 restores the ask-when-needed behaviour.
+# History (Dec 8 2026): the first version keyed the prefetch on move()'s
+# "<desc> @ <address>" string, which no real request uses, so every prefetch was
+# an EXTRA call on the saturated needs model (p1-p3: 4-21% slower; it was then
+# switched off). Fixed version (bare act_description, both the recheck "" key and
+# the apply_relief address key, plus prefetch_rechecks() before the serial loop),
+# A/B from the same 10:00 checkpoint (p3 @ 3600 -> 3960, 2B planner):
+# 15.3 -> 21.2 steps/min (+39%), main thread blocked on needs 51% -> 24%,
+# needs requests 1,230 -> 889, same intent mix, no keyword fallbacks.
+PREFETCH = os.environ.get("GA_NEEDS_INTENT_PREFETCH", "1") == "1"
 INTENT_PREFETCH_WORKERS = int(os.environ.get("GA_NEEDS_INTENT_WORKERS", "4"))
 _intent_inflight = {}
 _intent_pool = None

@@ -109,8 +109,14 @@ _intent_cache = {}
 # identical request the moment the new action is known — while the step is still
 # waiting on its slowest agent — and laya_intent() reuses that answer. Same
 # requests, same answers, same model; only the asking happens earlier.
-# GA_NEEDS_INTENT_PREFETCH=0 restores the ask-when-needed behaviour.
-PREFETCH = os.environ.get("GA_NEEDS_INTENT_PREFETCH", "1") == "1"
+# GA_NEEDS_INTENT_PREFETCH=1 enables an early ask. Measured (Dec 8 2026, 3,600-step
+# A/B): NOT a win — an agent's act_address changes as it walks, so the early ask
+# re-queried the same action every step (6,626 need requests vs ~1,100; answers
+# slowed from ~0.95 s to ~1.4 s) and daytime steps were 4-21% slower than without
+# it. The main thread stopped waiting (63% -> 7%), but the step waits on its
+# slowest agent anyway, so nothing was gained. Off by default; kept for when the
+# needs model answers in well under a step.
+PREFETCH = os.environ.get("GA_NEEDS_INTENT_PREFETCH", "0") == "1"
 INTENT_PREFETCH_WORKERS = int(os.environ.get("GA_NEEDS_INTENT_WORKERS", "4"))
 _intent_inflight = {}
 _intent_pool = None
@@ -127,21 +133,51 @@ def _intent_executor():
   return _intent_pool
 
 
-def prefetch_intent(persona, desc):
-  """Ask the needs model now for (desc, where the agent is) so a later
-  apply_relief() finds the answer cached. Never raises, never blocks."""
-  try:
-    if not PREFETCH or not USE_LAYA or not desc or not getattr(persona.scratch, "needs", None):
-      return
-    address = (getattr(persona.scratch, "act_address", "") or "")[:120]
-    key = ((desc or "")[:200], address)
+_inflight_lock = threading.Lock()
+# Cumulative, written hourly to intent_stats.jsonl: network requests by who sent
+# them, and seconds the asking (serial-pass) thread spent blocked on the model.
+INTENT_STATS = {"net_prefetch": 0, "net_direct": 0, "hit_cache": 0, "hit_inflight": 0,
+                "blocked_s": 0.0}
+
+
+def _prefetch_key(persona, desc, address):
+  key = ((desc or "")[:200], (address or "")[:120])
+  with _inflight_lock:
     if key in _intent_cache or key in _intent_inflight:
       return
     fut = _intent_executor().submit(laya_intent, persona, desc, address, True)
     _intent_inflight[key] = fut
-    fut.add_done_callback(lambda f: _intent_inflight.pop(key, None))
+  fut.add_done_callback(lambda f: _intent_inflight.pop(key, None))
+
+
+def prefetch_intent(persona, desc):
+  """Ask the needs model now for both requests the serial pass will make for this
+  action: recheck()'s (desc, "") — classified on the description alone, every step
+  until settled — and apply_relief()'s (desc, act_address). `desc` must be the bare
+  scratch.act_description, NOT move()'s "<desc> @ <address>" (that key never
+  matched anything: every prefetch was an extra call). Never raises, never blocks."""
+  try:
+    if not PREFETCH or not USE_LAYA or not desc or not getattr(persona.scratch, "needs", None):
+      return
+    _prefetch_key(persona, desc, "")
+    _prefetch_key(persona, desc, getattr(persona.scratch, "act_address", "") or "")
   except Exception:
     pass
+
+
+def prefetch_rechecks(personas):
+  """Before the serial recheck() loop: send, concurrently, every (desc, "") request
+  that loop is about to make one at a time. Same requests, same answers."""
+  if not PREFETCH or not USE_LAYA:
+    return
+  for p in personas:
+    try:
+      s = p.scratch
+      desc = getattr(s, "act_description", None)
+      if desc and getattr(s, "needs", None) and getattr(s, "_relief_key", None) != _act_key(s):
+        _prefetch_key(p, desc, "")
+    except Exception:
+      pass
 
 
 def laya_intent(persona, desc, address, _from_pool=False):
@@ -153,14 +189,38 @@ def laya_intent(persona, desc, address, _from_pool=False):
         from persona.prompt_template import laya_scoring as L
         key = ((desc or "")[:200], (address or "")[:120])
         if key in _intent_cache:
+            if not _from_pool:
+                INTENT_STATS["hit_cache"] += 1
             return _intent_cache[key]
         if not _from_pool:
             fut = _intent_inflight.get(key)
             if fut is not None:
+                INTENT_STATS["hit_inflight"] += 1
+                _t0 = time.time()
                 try:
                     return fut.result(timeout=L.LAYA_TIMEOUT + 30)
                 except Exception:
                     return None
+                finally:
+                    INTENT_STATS["blocked_s"] += time.time() - _t0
+            INTENT_STATS["net_direct"] += 1
+        else:
+            INTENT_STATS["net_prefetch"] += 1
+        _t0 = time.time()
+        try:
+            return _laya_intent_request(persona, desc, address, key, L)
+        finally:
+            if not _from_pool:
+                INTENT_STATS["blocked_s"] += time.time() - _t0
+    except Exception:
+        pass
+    return None
+
+
+def _laya_intent_request(persona, desc, address, key, L):
+    """The network request itself (and caching of a valid answer)."""
+    try:
+        import urllib.request
         url = os.environ.get("GA_NEEDS_LAYA_URL", DEFAULT_NEEDS_LAYA_URL).rstrip("/")
         body = {"model": "laya-v3",
                 "state": {"who": persona.name,
@@ -430,6 +490,8 @@ def log_snapshot(personas, curr_time):
     """One line per agent: all nine meters. Called once per sim hour by the step loop."""
     if not LOG_ENABLED:
         return
+    _trace({"t": str(curr_time), **{k: (round(v, 1) if isinstance(v, float) else v)
+                                    for k, v in INTENT_STATS.items()}}, "intent_stats.jsonl")
     try:
         with open(_trace_path("needs_timeseries.jsonl"), "a") as f:
             for name, p in personas.items():

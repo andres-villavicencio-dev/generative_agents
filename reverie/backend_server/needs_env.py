@@ -17,6 +17,7 @@ import json
 import os
 import re
 import time
+import threading
 
 ENABLED = os.environ.get("GA_NEEDS_V2", "1") == "1"
 USE_LAYA = os.environ.get("GA_NEEDS_LAYA", "1") == "1"
@@ -102,8 +103,48 @@ def keyword_intent(desc):
 
 _intent_cache = {}
 
+# The needs model answers in ~1 s per call and apply_relief() runs on the step's
+# serial pass, so every new action used to stall that pass for its answer (63% of
+# the main thread's wall time in a daytime run). prefetch_intent() sends the
+# identical request the moment the new action is known — while the step is still
+# waiting on its slowest agent — and laya_intent() reuses that answer. Same
+# requests, same answers, same model; only the asking happens earlier.
+# GA_NEEDS_INTENT_PREFETCH=0 restores the ask-when-needed behaviour.
+PREFETCH = os.environ.get("GA_NEEDS_INTENT_PREFETCH", "1") == "1"
+INTENT_PREFETCH_WORKERS = int(os.environ.get("GA_NEEDS_INTENT_WORKERS", "4"))
+_intent_inflight = {}
+_intent_pool = None
+_intent_pool_lock = threading.Lock()
 
-def laya_intent(persona, desc, address):
+
+def _intent_executor():
+  global _intent_pool
+  with _intent_pool_lock:
+    if _intent_pool is None:
+      import concurrent.futures as _cf
+      _intent_pool = _cf.ThreadPoolExecutor(max_workers=INTENT_PREFETCH_WORKERS,
+                                            thread_name_prefix="need-intent")
+  return _intent_pool
+
+
+def prefetch_intent(persona, desc):
+  """Ask the needs model now for (desc, where the agent is) so a later
+  apply_relief() finds the answer cached. Never raises, never blocks."""
+  try:
+    if not PREFETCH or not USE_LAYA or not desc or not getattr(persona.scratch, "needs", None):
+      return
+    address = (getattr(persona.scratch, "act_address", "") or "")[:120]
+    key = ((desc or "")[:200], address)
+    if key in _intent_cache or key in _intent_inflight:
+      return
+    fut = _intent_executor().submit(laya_intent, persona, desc, address, True)
+    _intent_inflight[key] = fut
+    fut.add_done_callback(lambda f: _intent_inflight.pop(key, None))
+  except Exception:
+    pass
+
+
+def laya_intent(persona, desc, address, _from_pool=False):
     """Typed Laya decision on its own server (GA_NEEDS_LAYA_URL, default = the sim's Laya) so the need model
     can be A/B-tested without changing the model that decides everything else. Returns a slug, or None
     to signal fallback. Never raises."""
@@ -113,6 +154,13 @@ def laya_intent(persona, desc, address):
         key = ((desc or "")[:200], (address or "")[:120])
         if key in _intent_cache:
             return _intent_cache[key]
+        if not _from_pool:
+            fut = _intent_inflight.get(key)
+            if fut is not None:
+                try:
+                    return fut.result(timeout=L.LAYA_TIMEOUT + 30)
+                except Exception:
+                    return None
         url = os.environ.get("GA_NEEDS_LAYA_URL", DEFAULT_NEEDS_LAYA_URL).rstrip("/")
         body = {"model": "laya-v3",
                 "state": {"who": persona.name,

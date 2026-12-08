@@ -34,6 +34,7 @@ import json
 import math
 import os
 import time
+import threading
 import urllib.request
 import urllib.error
 import itertools
@@ -108,9 +109,27 @@ JEV_LAYA_LIVE_KINDS = {k.strip() for k in
                        if k.strip()}
 
 
+# Shadow calls are best-effort telemetry, yet they were ~38% of the laya server's
+# calls and more than half of its busy time, so every decision that DOES steer the
+# agent queued behind them. GA_JEV_LAYA_SHADOW_RATE=N (>0) sends at most N shadow
+# calls per second and skips the rest (counted as "shadow_skipped" in jev_stats).
+# Unset or 0 = unlimited, the previous behaviour.
+SHADOW_RATE = float(os.environ.get("GA_JEV_LAYA_SHADOW_RATE", "0") or 0)
+_shadow_next_ok = 0.0
+_shadow_lock = threading.Lock()
+
+
 def _shadow(fn, *args):
     """Run a laya decision off the critical path; its trace is the output."""
     import threading as _t
+    global _shadow_next_ok
+    if SHADOW_RATE > 0:
+        with _shadow_lock:
+            now = time.time()
+            if now < _shadow_next_ok:
+                _jev_stats["shadow_skipped"] = _jev_stats.get("shadow_skipped", 0) + 1
+                return
+            _shadow_next_ok = max(now, _shadow_next_ok) + 1.0 / SHADOW_RATE
     from persona.prompt_template.gpt_structure import _PERSONA_CTX
     who = getattr(_PERSONA_CTX, "name", None)
 

@@ -2039,6 +2039,13 @@ class ReverieServer:
               print(f"[MoveFail] {persona_name}: {_mv_err.__class__.__name__} "
                     f"— agent skips this tick, town continues")
               return None
+            # Needs model: its intent answer takes ~1 s, so ask for it now, while
+            # the step is still waiting on its slowest agent. It is the same
+            # request apply_relief() would send on the serial pass (which then
+            # reuses the answer); needs_env.prefetch_intent does nothing when
+            # the feature is off or the answer is already known.
+            if description != prev_act_description:
+              needs_env.prefetch_intent(persona, description)
             return (persona_name, persona, prev_act_description,
                     next_tile, pronunciatio, description)
 

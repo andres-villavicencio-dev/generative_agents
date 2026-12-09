@@ -2307,6 +2307,25 @@ def run_gpt_prompt_decide_to_talk(persona, target_persona, retrieved,test_input=
 
 
 
+def parse_react_choice(resp):
+  """Option number ("1"/"2"/"3") stated by a decide-to-react answer, else None.
+
+  The few-shot prompt ends its examples with "Answer: Option N"; qwen4-35b-a3b
+  often answers with just "Option N" or "N". The strict form keeps precedence
+  (text after the last "Answer: Option"), otherwise the last option the answer
+  states is used."""
+  try:
+    tail = str(resp).split("Answer: Option")[-1].strip().lower()
+    if tail in ["3", "2", "1"]:
+      return tail
+    if re.fullmatch(r"option\s*[123][.\s]*", tail) or re.fullmatch(r"[123][.\s]*", tail):
+      return re.findall(r"[123]", tail)[0]
+    picks = re.findall(r"option\s*([123])(?!\d)", tail)
+    return picks[-1] if picks else None
+  except Exception:
+    return None
+
+
 def run_gpt_prompt_decide_to_react(persona, target_persona, retrieved,test_input=None,
                                        verbose=False):
   def create_prompt_input(init_persona, target_persona, retrieved,
@@ -2370,14 +2389,12 @@ def run_gpt_prompt_decide_to_react(persona, target_persona, retrieved,test_input
 
   def __func_validate(gpt_response, prompt=""):
     try:
-      if gpt_response.split("Answer: Option")[-1].strip().lower() in ["3", "2", "1"]:
-        return True
-      return False
+      return parse_react_choice(gpt_response) is not None
     except:
       return False
 
   def __func_clean_up(gpt_response, prompt=""):
-    return gpt_response.split("Answer: Option")[-1].strip().lower()
+    return parse_react_choice(gpt_response) or get_fail_safe()
 
   def get_fail_safe():
     fs = "3"

@@ -56,6 +56,12 @@ import chat_time as _chat_time
 GA_MOVE_WORKERS = int(os.environ.get("GA_MOVE_WORKERS", "6"))
 EATING_KEYWORDS = ("eating", "breakfast", "lunch", "dinner", "meal", "snack", "brunch", "supper")
 MEAL_COOLDOWN_MIN = int(os.environ.get("GA_MEAL_COOLDOWN_MIN", "90"))
+# Checkpoint cadence in steps: 360 = 1 sim-hour (historical default). Tighter
+# values shorten pause/resume latency; routines harvest stays hourly.
+try:
+  CHECKPOINT_EVERY = max(1, int(os.environ.get("GA_CHECKPOINT_EVERY", "360")))
+except ValueError:
+  CHECKPOINT_EVERY = 360
 
 # from selenium import webdriver  # not needed for local run
 
@@ -2221,10 +2227,13 @@ class ReverieServer:
           with open(f"{fs_temp_storage}/curr_step.json", "w") as outfile: 
             outfile.write(json.dumps(curr_step, indent=2))
 
-          # Periodic checkpoint every 360 steps (1 sim-hour): persist
-          # persona memories + meta so a crashed run can be resumed by
-          # forking from this sim without losing more than an hour of state.
-          if self.step % 360 == 0:
+          # Periodic checkpoint (default every 360 steps = 1 sim-hour; tighter
+          # with GA_CHECKPOINT_EVERY for shorter stop/resume latency): persist
+          # persona memories + meta so a crashed or paused run can be resumed
+          # by forking from this sim. The routines harvest below stays on the
+          # hourly cadence - it walks the whole movement history and is too
+          # costly to run per-minute.
+          if self.step % CHECKPOINT_EVERY == 0:
             try:
               self.save()
               print(f"[Reverie] Checkpoint saved at step {self.step}")
@@ -2232,13 +2241,14 @@ class ReverieServer:
               print(f"[Reverie] Warning: periodic checkpoint failed: {e}")
             # AGENCY L2: refresh per-persona routine libraries from real
             # movement history (LLM-free mining, atomic writes).
-            try:
-              import routines as _rt
-              _n = _rt.write_routines()
-              if _n:
-                print(f"[Routines] harvested for {_n} personas at step {self.step}")
-            except Exception as _rt_err:
-              print(f"[Routines] harvest failed: {_rt_err}")
+            if self.step % 360 == 0:
+              try:
+                import routines as _rt
+                _n = _rt.write_routines()
+                if _n:
+                  print(f"[Routines] harvested for {_n} personas at step {self.step}")
+              except Exception as _rt_err:
+                print(f"[Routines] harvest failed: {_rt_err}")
 
           int_counter -= 1
 

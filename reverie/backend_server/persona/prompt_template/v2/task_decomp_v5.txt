@@ -1,0 +1,40 @@
+task_decomp_v5.txt
+
+Dec 10 2026: the v4 prompt asked for 5-minute steps in the shape
+"N) Name is ... (duration in minutes: N, minutes left: N)". On qwen4-35b-a3b that
+cost a median of 370 generated tokens per call, the largest single cost in a run.
+v5 asks for the same breakdown in short lines, "step (N min)", keeping the old step
+length (5 to 10 minutes each). A first draft asked for as few steps as the activity
+allows (5 to 30 minutes each); it was 68% shorter but a blind cloud judge preferred
+the old answers 11 to 1 for being more detailed, so it was dropped. With the old step
+length the judge scored old 7 / new 5 on 12 live prompts while the model wrote 53%
+less and answered in a fifth of the time.
+The reader accepts v4 and v5 answers
+(run_gpt_prompt.parse_short_task_decomp); GA_TASK_DECOMP_V5=0 restores v4.
+
+Variables:
+!<INPUT 0>! -- Commonset
+!<INPUT 1>! -- Surrounding schedule description
+!<INPUT 2>! -- Persona first name
+!<INPUT 3>! -- Persona first name
+!<INPUT 4>! -- Current action
+!<INPUT 5>! -- curr time range
+!<INPUT 6>! -- Current action duration in min
+!<INPUT 7>! -- Persona first names
+
+<commentblockmarker>###</commentblockmarker>
+Task: break ONE activity into a few concrete steps.
+
+The person:
+!<INPUT 0>!
+!<INPUT 1>!
+
+Activity to break down: !<INPUT 4>! from !<INPUT 5>! (total duration in minutes: !<INPUT 6>!)
+
+Answer with one step per line and nothing else, in this form:
+<what !<INPUT 2>! does> (<minutes> min)
+
+Rules:
+* Each step is a concrete action that is part of this activity and fits !<INPUT 3>!.
+* Each step lasts a multiple of 5, from 5 to 10 minutes, and the minutes add up to !<INPUT 6>!.
+* Do not number the steps, do not start a step with the name !<INPUT 7>!, and do not write anything else.

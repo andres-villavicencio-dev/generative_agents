@@ -915,6 +915,172 @@ def fit_decomp_to_duration(output, duration, task):
   return fin_output
 
 
+def task_decomp_v5_enabled():
+  """Short step lines for the task-breakdown prompt: 'step (N min)'. GA_TASK_DECOMP_V5=0
+  restores the v4 prompt and its 'N) Name is ... (duration in minutes: N, minutes
+  left: N)' answer shape."""
+  return os.environ.get("GA_TASK_DECOMP_V5", "1") != "0"
+
+
+def sched_rewrite_v3_enabled():
+  """Schedule revision answers name only what changes ('new lines, then from step N')
+  instead of reprinting the whole remaining schedule. GA_SCHED_REWRITE_V3=0 restores
+  the full rewrite."""
+  return os.environ.get("GA_SCHED_REWRITE_V3", "1") != "0"
+
+
+def _decomp_total_minutes(prompt, fallback=None):
+  """Minutes the breakdown must fill: the last 'total duration in minutes N' in the
+  prompt, else the caller's duration."""
+  found = re.findall(r"total duration in minutes\s*:?\s*(\d+)", prompt or "")
+  if found:
+    return int(found[-1])
+  try:
+    return int(fallback)
+  except (TypeError, ValueError):
+    return 0
+
+
+_SHORT_DECOMP_RE = re.compile(
+    r'^\s*(.+?)\s*\(\s*(\d+)\s*-?\s*min(?:ute)?s?\s*\)\s*[.]?\s*$', re.I)
+
+
+def parse_short_task_decomp(text):
+  """v5 breakdown answer: one step per line, '<step> (<n> min)'. Returns
+  [[step, minutes], ...] when every line fits that shape, else [] (the v4 and
+  loose parsers then take over)."""
+  out = []
+  for line in _sched_lines(text):
+    m = _SHORT_DECOMP_RE.match(line)
+    if not m:
+      return []
+    step = _DECOMP_TIME_RE.sub("", m.group(1))
+    step = _clean_action_text(re.sub(r'^[\s:—–\-|]+', '', step).strip())
+    if not step:
+      return []
+    out.append([step, int(m.group(2))])
+  return out
+
+
+_REVISED_FIXED_MARK = "Already scheduled (fixed, do not repeat):"
+_RESUME_STEP_RE = re.compile(
+    r'^\s*(?:then\s+)?(?:continue\s+(?:with\s+)?)?(?:from\s+)?(?:the\s+)?'
+    r'(?:original\s+)?(?:plan\s+)?(?:from\s+)?step\s*#?\s*(\d+)\b', re.I)
+_ORIG_STEP_RE = re.compile(r'#(\d+)\s+(\d{1,2}):(\d{2})\s*~\s*(\d{1,2}):(\d{2})\s*--\s*(.+)')
+_ORIG_COMPACT_RE = re.compile(r'#(\d+)\s+(.+?)\s*\(\s*(\d+)\s*min(?:ute)?s?\s*\)\s*$', re.M)
+
+
+def parse_revision_resume(prompt, response):
+  """v3 schedule revision (re-plan after an interruption). The prompt lists the
+  original plan as numbered steps and the part of the day that is already fixed.
+  The answer names only what changes: 'HH:MM ~ HH:MM -- activity' lines for new or
+  re-timed activities, then one line 'from step N' meaning: continue with original
+  step N and every step after it, unchanged; steps before N are dropped to make
+  room. The result is contiguous over the revision window, so its durations sum to
+  the window exactly. Returns [[act, min], ...] or [] when nothing usable was said."""
+  win = _SCHED_WINDOW_RE.search(prompt)
+  if not win:
+    return []
+  w0 = _sched_min(win.group(1), win.group(2))
+  w1 = _sched_min(win.group(3), win.group(4))
+  if w1 <= w0:
+    return []
+  original = []
+  compact = list(_ORIG_COMPACT_RE.finditer(prompt))
+  if compact:
+    original = [(int(m.group(1)), 0, max(1, int(m.group(3))), m.group(2).strip()) for m in compact]
+  else:
+    for m in _ORIG_STEP_RE.finditer(prompt):
+      start_min = _sched_min(m.group(2), m.group(3))
+      original.append((int(m.group(1)), start_min,
+                       max(1, _sched_min(m.group(4), m.group(5)) - start_min), m.group(6).strip()))
+  original.sort()
+  cut = None
+  fixed = []
+  for line in _sched_lines(prompt.split(_REVISED_FIXED_MARK)[-1]):
+    m = _SCHED_RANGE_RE.match(line)
+    if m and m.group(7).strip():
+      a, b = _sched_min(m.group(1), m.group(2)), _sched_min(m.group(4), m.group(5))
+      cut = b
+      fixed.append((a, min(b, w1), m.group(7).strip()))
+    else:
+      d = re.match(r'^(\d{1,2}):(\d{2})\s*~\s*$', line)
+      if d:
+        cut = _sched_min(d.group(1), d.group(2))
+  if cut is None:
+    return []
+  cut = min(max(cut, w0), w1)
+  resume = None
+  new = []
+  prev_end = cut
+  for line in _sched_lines(response):
+    if resume is None:
+      r = _RESUME_STEP_RE.match(line)
+      if r:
+        resume = int(r.group(1))
+        continue
+    m = _SCHED_RANGE_RE.match(line)
+    c = None if m else _SCHED_CONT_RE.match(line)
+    if m and m.group(7).strip():
+      a, b = _sched_min(m.group(1), m.group(2)), _sched_min(m.group(4), m.group(5))
+      act = _SCHED_DUR_RE.sub('', m.group(7)).strip()
+    elif c and c.group(4).strip():
+      a, b = prev_end, _sched_min(c.group(1), c.group(2))
+      act = _SCHED_DUR_RE.sub('', c.group(4)).strip()
+    else:
+      continue
+    if act and a >= cut and b > a:
+      new.append((a, b, act))
+      prev_end = b
+  # The fixed part comes first, then the new lines; both are made contiguous
+  # from the window start.
+  plan = []
+  t = w0
+  for a, b, act in sorted(fixed, key=lambda e: e[0]):
+    b = min(b, w1)
+    if b <= t:
+      continue
+    plan.append([_clean_action_text(act), b - t])
+    t = b
+  t = max(t, cut)
+  started = False
+  for a, b, act in sorted(new, key=lambda e: e[0]):
+    b = min(b, w1)
+    if b <= t:
+      continue
+    if a > t and plan and started:
+      plan[-1][1] += a - t   # gap between two new activities: the earlier one runs longer
+      t = a
+    started = True
+    plan.append([_clean_action_text(act), b - t])
+    t = b
+    if t >= w1:
+      break
+  settled = len(plan)
+  if resume is not None:
+    kept = [(dur, act) for step_no, _, dur, act in original if step_no >= resume]
+    room = w1 - t
+    # When the kept steps no longer fit, shorten them evenly (never below 5
+    # minutes) so that as few as possible are dropped. Every round must make
+    # progress: an odd length such as 8 minutes goes straight to 5, otherwise a
+    # step between 5 and 10 would keep the loop running forever.
+    for _ in range(600):
+      if not kept or sum(d for d, _ in kept) <= room or not any(d > 5 for d, _ in kept):
+        break
+      kept = [(max(5, d - 5), act) for d, act in kept]
+    for dur, act in kept:
+      if t >= w1:
+        break
+      dur = min(dur, w1 - t)
+      plan.append([_clean_action_text(act), dur])
+      t += dur
+  if not new and len(plan) == settled:
+    return []   # nothing was said about the open time
+  if t < w1:
+    plan[-1][1] += w1 - t
+  return plan
+
+
 def run_gpt_prompt_task_decomp(persona,
                                task,
                                duration,
@@ -1014,8 +1180,9 @@ def run_gpt_prompt_task_decomp(persona,
         continue  # skip lines with unparseable duration
       cr += [[task, duration]]
 
-    total_expected_min = int(prompt.split("(total duration in minutes")[-1]
-                                   .split("):")[0].strip())
+    total_expected_min = _decomp_total_minutes(prompt)
+    if not cr:
+      cr = parse_short_task_decomp(gpt_response)
     if not cr:
       cr = parse_loose_task_decomp(gpt_response,
                                    persona.scratch.get_str_firstname(),
@@ -1084,7 +1251,9 @@ def run_gpt_prompt_task_decomp(persona,
              "frequency_penalty": 0, "presence_penalty": 0, "stop": None}
   # v4 (Oct 21 2026): v3's kindergarten-lesson example leaked into 27% of
   # minimax decompositions of unrelated activities; see the v4 header.
-  prompt_template = "persona/prompt_template/v2/task_decomp_v4.txt"
+  prompt_template = ("persona/prompt_template/v2/task_decomp_v5.txt"
+                     if task_decomp_v5_enabled()
+                     else "persona/prompt_template/v2/task_decomp_v4.txt")
   prompt_input = create_prompt_input(persona, task, duration)
   prompt = generate_prompt(prompt_input, prompt_template)
   fail_safe = get_fail_safe()
@@ -1969,9 +2138,14 @@ def run_gpt_prompt_new_decomp_schedule(persona,
 
     original_plan = ""
     for_time = start_time_hour
-    for i in main_act_dur:
-      original_plan += f'{for_time.strftime("%H:%M")} ~ {(for_time + datetime.timedelta(minutes=int(i[1]))).strftime("%H:%M")} -- ' + i[0]
-      original_plan += "\n"
+    _v3 = sched_rewrite_v3_enabled()
+    for idx, i in enumerate(main_act_dur):
+      if _v3:
+        # order and length are all the answer needs; times are left out to keep the prompt short
+        original_plan += f'#{idx + 1} {i[0]} ({int(i[1])} min)\n'
+      else:
+        original_plan += f'{for_time.strftime("%H:%M")} ~ {(for_time + datetime.timedelta(minutes=int(i[1]))).strftime("%H:%M")} -- ' + i[0]
+        original_plan += "\n"
       for_time += datetime.timedelta(minutes=int(i[1]))
 
     new_plan_init = ""
@@ -1982,7 +2156,9 @@ def run_gpt_prompt_new_decomp_schedule(persona,
       if count < len(truncated_act_dur) - 1:
         for_time += datetime.timedelta(minutes=int(i[1]))
 
-    new_plan_init += (for_time + datetime.timedelta(minutes=int(i[1]))).strftime("%H:%M") + " ~"
+    cut_s = (for_time + datetime.timedelta(minutes=int(i[1]))).strftime("%H:%M")
+    if not _v3:
+      new_plan_init += cut_s + " ~"
 
     prompt_input = [persona_name,
                     start_hour_str,
@@ -2005,9 +2181,13 @@ def run_gpt_prompt_new_decomp_schedule(persona,
           f"time. ")
     else:
       prompt_input.append("")
+    if _v3:
+      prompt_input.append(cut_s)
     return prompt_input
 
   def __func_clean_up(gpt_response, prompt=""):
+    if sched_rewrite_v3_enabled():
+      return parse_revision_resume(prompt, gpt_response)
     loose = parse_revised_schedule(prompt, gpt_response)
     if loose:
       return loose
@@ -2089,7 +2269,9 @@ def run_gpt_prompt_new_decomp_schedule(persona,
   gpt_param = {"engine": "text-davinci-003", "max_tokens": 1000,
                "temperature": 0, "top_p": 1, "stream": False,
                "frequency_penalty": 0, "presence_penalty": 0, "stop": None}
-  prompt_template = ("persona/prompt_template/v2/new_decomp_schedule_v2.txt"
+  prompt_template = ("persona/prompt_template/v2/new_decomp_schedule_v3.txt"
+                     if chat_replan_fix_enabled() and sched_rewrite_v3_enabled()
+                     else "persona/prompt_template/v2/new_decomp_schedule_v2.txt"
                      if chat_replan_fix_enabled()
                      else "persona/prompt_template/v2/new_decomp_schedule_v1.txt")
   prompt_input = create_prompt_input(persona,

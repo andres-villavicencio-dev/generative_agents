@@ -96,6 +96,11 @@ def _total_minutes(prompt):
 
 
 _DECOMP_LINE = re.compile(r"^\s*\d+\)\s*(.+?)\(duration in minutes:\s*(\d+),\s*minutes left:\s*(-?\d+)\)\s*$")
+# v5 short breakdown line (mirrors run_gpt_prompt._SHORT_DECOMP_RE): 'task (N min)'
+_SHORT_DECOMP_LINE = re.compile(r"^\s*(.+?)\s*\(\s*(\d+)\s*-?\s*min(?:ute)?s?\s*\)\s*[.]?\s*$", re.I)
+# v3 schedule-resume line (mirrors _RESUME_STEP_RE): 'from step N'
+_RESUME_LINE = re.compile(r"^\s*(?:then\s+)?(?:continue\s+(?:with\s+)?)?(?:from\s+)?(?:the\s+)?"
+                          r"(?:original\s+)?(?:plan\s+)?(?:from\s+)?step\s*#?\s*(\d+)\b", re.I)
 _SCHED_LINE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*[~–—-]\s*(\d{1,2}):(\d{2})\s*(?:--|—|–)\s*(.+)$")
 _TIME = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([AaPp])\.?\s*[Mm]\.?")
 
@@ -156,21 +161,45 @@ def validate(family, prompt, content):
         return True, "ok"
     if f == "run_gpt_prompt_task_decomp":
         total = _total_minutes(prompt)
-        lines = [l for l in t.splitlines() if re.match(r"^\s*\d+\)", l)]
-        if not lines:
-            return False, "no_numbered_lines"
-        durs = []
-        for l in lines:
-            m = _DECOMP_LINE.match(l)
-            if not m:
-                return False, "bad_line_format"
-            durs.append(int(m.group(2)))
-        if total is not None and sum(durs) != total:
-            return False, "sum_%d_vs_%d" % (sum(durs), total)
-        return True, "ok"
+        # v2/v4 shape: 'N) task (duration in minutes: X, minutes left: Y)'. Only
+        # when EVERY numbered line matches it — numbered 'task (N min)' lines
+        # (v5 with markers) must fall through to the short branch.
+        durs = None
+        if any(re.match(r"^\s*\d+\)", l) for l in t.splitlines()):
+            durs = []
+            for l in t.splitlines():
+                if not re.match(r"^\s*\d+\)", l):
+                    continue
+                m = _DECOMP_LINE.match(l)
+                if not m:
+                    durs = None
+                    break
+                durs.append(int(m.group(2)))
+        if durs is not None:
+            if total is not None and sum(durs) != total:
+                return False, "sum_%d_vs_%d" % (sum(durs), total)
+            return True, "ok"
+        # v5 short shape (mirrors parse_short_task_decomp): every content line
+        # — after stripping list markers — is 'task (N min)'.
+        body = [re.sub(r"^(?:\d+\s*[.)]|[-*•])\s+", "", l.strip())
+                for l in t.splitlines() if l.strip()]
+        if body:
+            durs = []
+            for l in body:
+                m = _SHORT_DECOMP_LINE.match(l)
+                if not m:
+                    return False, "bad_short_line"
+                durs.append(int(m.group(2)))
+            if total is not None and sum(durs) != total:
+                return False, "sum_%d_vs_%d" % (sum(durs), total)
+            return True, "ok"
+        return False, "no_decomp_lines"
     if f == "run_gpt_prompt_new_decomp_schedule":
         lines = [l for l in t.splitlines() if _SCHED_LINE.match(l.strip())]
-        if len(lines) < 2:
+        # v3 resume answers may carry 'from step N' meaning: continue with the
+        # original steps — valid for the reader even with few/no new lines.
+        resume = any(_RESUME_LINE.match(l.strip()) for l in t.splitlines())
+        if len(lines) < 2 and not resume:
             return False, "no_schedule_lines"
         prev = None
         for l in lines:

@@ -10,6 +10,10 @@ capped per family. Train: per-family cap (dominant families) + 2x oversample of
 tiny families. Answers only (teacher `thinking` is NOT used as a target).
 
 usage: slm_v2_build_data.py <data_dir>
+
+v3 (Dec 2026): also reads qwen4-35b-a3b*.jsonl — the qwen4-era capture carries
+the short-format families (task_decomp_v5, new_decomp_schedule_v3) so the
+student handles BOTH prompt eras at runtime.
 """
 import collections
 import glob
@@ -23,6 +27,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ga_chat_formats import family_of, validate  # noqa: E402
 
 DATA = sys.argv[1] if len(sys.argv) > 1 else "/home/andus/Projects/sLM-train/data"
+INPUT_GLOBS = ("minimax-m3.1-flash_cloud*.jsonl", "qwen4-35b-a3b*.jsonl")
+
+
+def _user_text(item):
+    return next(m["content"] for m in item["messages"] if m["role"] == "user")
+
+
+def _is_new_decomp(item):
+    # task_decomp_v5 prompt asks for one step per line
+    return "one step per line" in _user_text(item).lower()
+
+
+def _is_new_sched(item):
+    # new_decomp_schedule_v3 prompt marks the fixed prefix explicitly
+    return "Already scheduled (fixed, do not repeat):" in _user_text(item)
 MAX_TOK = 4096
 TEST_FRAC = 0.05
 TEST_MIN, TEST_MAX = 4, 40
@@ -35,12 +54,13 @@ def main():
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-2B")
     rows = []
-    for f in sorted(glob.glob(os.path.join(DATA, "minimax-m3.1-flash_cloud*.jsonl"))):
-        for line in open(f):
-            try:
-                rows.append(json.loads(line))
-            except ValueError:
-                pass
+    for pattern in INPUT_GLOBS:
+        for f in sorted(glob.glob(os.path.join(DATA, pattern))):
+            for line in open(f):
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
     leak = {(round(x["ts"], 3), x["persona"]) for x in map(json.loads, open(os.path.join(DATA, "task_decomp_example_leak.jsonl")))}
     drop = collections.Counter()
     fam_drop = collections.defaultdict(collections.Counter)
@@ -97,6 +117,13 @@ def main():
         cap = TRAIN_CAP.get(fam)
         tr_used = tr[:cap] if cap else tr
         mult = 2 if len(tr_used) < SMALL_OVERSAMPLE_BELOW else 1
+        # v3: the sim now runs the SHORT formats by default, but they are a
+        # minority of the kept rows (strict duration-sum filtering keeps only
+        # the cleanest). Boost them so the student masters the deployed shape.
+        if fam == "run_gpt_prompt_task_decomp":
+            train += [i for i in tr_used if _is_new_decomp(i)] * 2  # 3x total
+        if fam == "run_gpt_prompt_new_decomp_schedule":
+            train += [i for i in tr_used if _is_new_sched(i)]      # 2x total
         train += tr_used * mult
         test += te
         stats[fam] = {"kept": len(its), "test": len(te), "train_unique": len(tr_used),
